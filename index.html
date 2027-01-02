@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>NaviCus</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="robots" content="noindex, nofollow">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #03070f; color: #e0f5ff; font-family: sans-serif;
+    touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+  .cover { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+    padding: 24px; box-sizing: border-box; background: #03070f; text-align: center; }
+  #loading { background: linear-gradient(rgba(3,7,15,.25), rgba(3,7,15,.6)), #03070f url(loading.jpg) center / cover; text-shadow: 0 1px 6px #000; }
+  #logo { width: min(480px, 70vw, 120vh); height: auto; }
+  #bar { width: min(320px, 70vw); height: 6px; background: #16324a; box-shadow: 0 0 10px #000a; }
+  #fill { width: 0; height: 100%; background: #40e6ff; }
+  small { color: #cfe3f0; }
+  button { font: inherit; color: #e0f5ff; background: #164f59; border: 1px solid #40e6ff; padding: 12px 24px; }
+  #rotate { display: none; z-index: 2; line-height: 1.7; }
+  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="-1"></canvas>
+<div id="loading" class="cover">
+  <img id="logo" src="logo.png" alt="NaviCus">
+  <div id="bar"><div id="fill"></div></div>
+  <div id="message">読み込み中</div>
+  <button id="reload" hidden>最新版を読み込み直す</button>
+  <small>0.1.0 (01/02 19:30)</small>
+</div>
+<div id="rotate" class="cover">
+  <div>スマホを横向きにしてください<br><small>画面の向きのロックは解除してください</small></div>
+  <button id="landscape" hidden>横向きの全画面で遊ぶ</button>
+</div>
+<script>
+  // Unity 6000.7.1f1 はタッチ処理の中で JSPI を呼んで SuspendError になる。機能がないブラウザー用の経路を使わせる
+  WebAssembly.promising = WebAssembly.Suspending = undefined;
+
+  // 別のアプリやタブへ移っている間は音を止める。iPhone などでは、戻った後に触れるまで音を再開できない
+  const sounds = [];
+  for (const name of ["AudioContext", "webkitAudioContext"]) {
+    const Base = window[name];
+    if (Base) window[name] = class extends Base { constructor(...options) { super(...options); sounds.push(this); } };
+  }
+  const updateSound = () => sounds.forEach(s => (document.hidden ? s.suspend() : s.resume()).catch(() => {}));
+  document.addEventListener("visibilitychange", updateSound);
+  for (const kind of ["touchend", "pointerup"])
+    window.addEventListener(kind, () => { if (sounds.some(s => s.state !== "running")) updateSound(); }, true);
+</script>
+<script>
+  const el = id => document.getElementById(id);
+  // Android は全画面にすると向きも固定できる。iPhone では使えないのでボタンを出さない
+  if (document.documentElement.requestFullscreen && screen.orientation && screen.orientation.lock) {
+    el("landscape").hidden = false;
+    el("landscape").onclick = () => document.documentElement.requestFullscreen()
+      .then(() => screen.orientation.lock("landscape")).catch(() => {});
+  }
+  const fail = message => { el("loading").hidden = false; el("message").textContent = "エラー: " + message; el("reload").hidden = false; };
+  // 別のアプリへ移ったときと、縦向きの案内が画面を覆ったときは、戦闘を止める
+  const away = () => window.game && window.game.SendMessage("Game", "Away");
+  document.addEventListener("visibilitychange", () => { if (document.hidden) away(); });
+  const upright = matchMedia("(orientation: portrait) and (pointer: coarse)");
+  upright.addEventListener && upright.addEventListener("change", () => { if (upright.matches) away(); });
+
+  // 戦闘や会話を見ている間に画面が消えないようにする。5 分触らなければ、電池のためにやめる
+  let awake = null, idle = 0;
+  const stayAwake = async () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => { if (awake) awake.release().catch(() => {}); }, 5 * 60 * 1000);
+    if (!navigator.wakeLock || awake || document.hidden) return;
+    try {
+      awake = await navigator.wakeLock.request("screen");
+      awake.addEventListener("release", () => { awake = null; });
+    } catch { awake = null; } // 省電力のときなどは断られる
+  };
+  window.addEventListener("pointerup", stayAwake, true);
+
+  // スマホのメモリが足りなくなると、画面だけが失われて真っ暗になる。記録は残っているので開き直せる
+  el("game").addEventListener("webglcontextlost", () => {
+    fail("画面の表示が途切れました。記録は残っています");
+    el("reload").textContent = "開き直す";
+  });
+
+  const VERSION = "0.1.0 (01/02 19:30)";
+  // ブラウザーに残った古いページは、もう無いファイルを読みに行って止まる。URL を変えて最新のページを開き直す
+  const openLatest = version => {
+    const url = new URL(location.href);
+    url.searchParams.set("v", version.replace(/\D/g, ""));
+    location.replace(url);
+  };
+  el("reload").onclick = () => openLatest(String(Date.now()));
+  async function moveToLatest() {
+    try {
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(), 5000);
+      const response = await fetch("index.html?t=" + Date.now(), { cache: "no-store", signal: abort.signal });
+      const latest = response.ok && (await response.text()).match(/const VERSION = "([^"]+)"/);
+      if (!latest || latest[1] === VERSION) return false;
+      // 開き直しても古いままなら、繰り返さずにそのまま始める
+      if (new URL(location.href).searchParams.get("v") === latest[1].replace(/\D/g, "")) return false;
+      openLatest(latest[1]);
+      return true;
+    } catch { return false; } // 確かめられないときは、そのまま始める
+  }
+  // 電波が弱くて途切れることがあるので、少し待って 3 回まで試す
+  const loadScript = async (src, tries = 3) => {
+    for (;;) {
+      try { return await loadOnce(src); }
+      catch (error) { if (--tries <= 0) throw error; }
+      await new Promise(next => setTimeout(next, 1500));
+    }
+  };
+  const loadOnce = src => new Promise((done, failed) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.onload = done;
+    script.onerror = () => failed("ゲームのファイルを読み込めませんでした");
+    document.body.appendChild(script);
+  });
+  const start = () => createUnityInstance(el("game"), {
+    arguments: [],
+    dataUrl: "Build/b8b6289666849d9c8db391b3f733ebe2.data.unityweb",
+    frameworkUrl: "Build/665fdf5b43e43b2d0db855fab9a56aa6.framework.js.unityweb",
+    codeUrl: "Build/d4929f269c98199242fd6bbcfdbc66b0.wasm.unityweb",
+    streamingAssetsUrl: "StreamingAssets",
+    companyName: "DefaultCompany",
+    productName: "NaviCus",
+    productVersion: VERSION,
+    autoSyncPersistentDataPath: true, // セーブデータをブラウザーに残す
+    devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2), // 高精細すぎる画面で重くならないように
+    showBanner: (message, type) => { if (type === "error") fail(message); }
+  }, progress => { el("fill").style.width = progress * 100 + "%"; })
+    .then(instance => { el("loading").hidden = true; window.game = instance; });
+  moveToLatest().then(moved => moved || loadScript("Build/ecbaed35e687ea05e00b619428679cc4.loader.js").then(start)).catch(fail);
+</script>
+</body>
+</html>
